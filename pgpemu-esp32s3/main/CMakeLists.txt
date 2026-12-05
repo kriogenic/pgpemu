@@ -1,0 +1,34 @@
+idf_component_register(
+    SRCS
+        "config_secrets.c"
+        "config_storage.c"
+        "log_tags.c"
+        "nvs_helper.c"
+        "pgp_autobutton.c"
+        "pgp_bluetooth.c"
+        "pgp_cert.c"
+        "pgp_gap.c"
+        "pgp_gatts.c"
+        "pgp_gatts_debug.c"
+        "pgp_handshake.c"
+        "pgp_handshake_multi.c"
+        "pgp_led_handler.c"
+        "pgpemu.c"
+        "powerbank.c"
+        "secrets.c"
+        "settings.c"
+        "stats.c"
+        "uart.c"
+        "wifi.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        bt
+        nvs_flash
+        esp_wifi
+        esp_netif
+        esp_event
+        mbedtls
+        esp_driver_uart
+        esp_driver_usb_serial_jtag
+        vfs
+)
