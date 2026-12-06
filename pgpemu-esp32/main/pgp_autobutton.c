@@ -3,6 +3,7 @@
 #include "freertos/task.h"
 
 #include "esp_system.h"
+#include "esp_random.h"
 #include "esp_log.h"
 #include "esp_bt.h"
 #include "esp_gatts_api.h"
@@ -25,7 +26,7 @@ bool init_autobutton()
         return false;
     }
 
-    xTaskCreate(autobutton_task, "autobutton_task", 3072, NULL, 11, NULL);
+    xTaskCreate(autobutton_task, "autobutton_task", 4096, NULL, 11, NULL);
 
     return true;
 }

@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "esp_system.h"
+#include "esp_mac.h"
 #include "esp_log.h"
 #include "esp_bt.h"
 #include "esp_gap_ble_api.h"
@@ -17,7 +18,7 @@
 
 static const uint16_t ESP_APP_ID = 0x55;
 
-// in ESP32, bt_mac is base_mac + 2
+// on ESP32 and ESP32-S3, bt_mac is base_mac + 2
 static uint8_t mac[6];
 uint8_t bt_mac[6];
 
@@ -31,9 +32,25 @@ bool init_bluetooth()
     memcpy(bt_mac, PGP_MAC, 6);
     memcpy(mac, PGP_MAC, 6);
 
-    mac[5] -= 2; // TODO: check what happens if last byte is 0 or 1
+    // subtract 2 across the whole 48-bit address so a last byte of 0 or 1 borrows correctly
+    uint64_t mac_value = 0;
+    for (int i = 0; i < 6; i++)
+    {
+        mac_value = (mac_value << 8) | mac[i];
+    }
+    mac_value -= 2;
+    for (int i = 5; i >= 0; i--)
+    {
+        mac[i] = mac_value & 0xff;
+        mac_value >>= 8;
+    }
 
-    esp_base_mac_addr_set(mac);
+    esp_err_t mac_ret = esp_base_mac_addr_set(mac);
+    if (mac_ret != ESP_OK)
+    {
+        ESP_LOGE(BT_TAG, "%s setting base mac failed: %s", __func__, esp_err_to_name(mac_ret));
+        return false;
+    }
 
     esp_bt_controller_config_t bt_cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
     esp_err_t ret = esp_bt_controller_init(&bt_cfg);

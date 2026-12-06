@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -16,7 +17,7 @@ static const uint32_t runtime_max = 500; // only count until about 3 days to avo
 
 void init_stats()
 {
-    xTaskCreate(stats_task, "stats_task", 2048, NULL, 9, NULL);
+    xTaskCreate(stats_task, "stats_task", 4096, NULL, 9, NULL);
 }
 
 uint32_t stats_get_runtime()
@@ -92,7 +93,7 @@ static void stats_task(void *pvParameters)
     while (true)
     {
         if (runtime > runtime_max) {
-            ESP_LOGI(STATS_TAG, "stopping runtime counting to avoid flash wear at count %d", runtime);
+            ESP_LOGI(STATS_TAG, "stopping runtime counting to avoid flash wear at count %" PRIu32, runtime);
             break;
         }
 
@@ -101,7 +102,7 @@ static void stats_task(void *pvParameters)
 
         runtime++;
         write_runtime(runtime);
-        ESP_LOGD(STATS_TAG, "runtime counter now: %d min", 10 * runtime);
+        ESP_LOGD(STATS_TAG, "runtime counter now: %" PRIu32 " min", 10 * runtime);
     }
 
     vTaskDelete(NULL);

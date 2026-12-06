@@ -1,18 +1,36 @@
-# pgpemu-esp32s3
+# pgpemu-esp32 on ESP32-S3
 
-Port of `pgpemu-esp32` (ESP-IDF 4.4.4, ESP32) to ESP-IDF 5.4.4 on the
-Waveshare ESP32-S3-Touch-AMOLED-1.75. The original folder is untouched.
+On the `s3dev` branch this folder is a port of the original `pgpemu-esp32`
+(ESP-IDF 4.4.4, ESP32) to ESP-IDF 5.4.4 on the Waveshare ESP32-S3-Touch-AMOLED-1.75.
+The original ESP32 version is still on `master`.
 
 ## Build and flash (Windows, with ../idf.ps1)
 
-    cd pgpemu-esp32s3
+    cd pgpemu-esp32
     powershell -NoProfile -ExecutionPolicy Bypass -File ..\idf.ps1 set-target esp32s3
     powershell -NoProfile -ExecutionPolicy Bypass -File ..\idf.ps1 build
     powershell -NoProfile -ExecutionPolicy Bypass -File ..\idf.ps1 -p COMx flash monitor
 
 `set-target` only needs running once; it generates `sdkconfig` from `sdkconfig.defaults`.
-Secrets are uploaded the same way as before with `../secrets/secrets_upload.py`
-against the board's USB COM port.
+## Secrets on the micro SD card
+
+At boot the firmware mounts the micro SD card (FAT32) and reads `secrets.csv` from
+its root folder, one device per line:
+
+    name,mac,key,blob
+    BluePGP,7C:BB:8A:xx:xx:xx,<32 hex digits>,<512 hex digits>
+
+- `mac` is 6 bytes, `key` 16 bytes, `blob` 256 bytes, written as hex. Colons, dashes,
+  spaces and `0x` prefixes inside a hex column are ignored.
+- Lines starting with `#` and the `name,...` header line are skipped.
+- The device chosen in the serial `X` menu picks the row: device 0 is the first
+  device line, device 1 the second, and so on.
+- `../secrets/secrets_to_csv.py secrets.yaml secrets.csv` converts an existing
+  `secrets.yaml`; `../secrets/secrets.example.csv` shows the layout.
+- If there is no card, no file, or no valid line for the chosen device, the firmware
+  falls back to secrets stored in NVS by `../secrets/secrets_upload.py`.
+- SD slot pins (SDMMC 1-bit): CLK GPIO2, CMD GPIO1, D0 GPIO3. The card is unmounted
+  again after reading, so it can be swapped while the device is off.
 
 ## What changed
 
@@ -40,8 +58,7 @@ against the board's USB COM port.
   (overflowed on boot once secrets were present), autobutton 3072->4096, serial menu 4096->6144.
 - Small fix: `read_stored_settings(false)` no longer gives back a mutex it didn't take.
 
-## Not yet verified on hardware
+## Tested on the board
 
-Built clean (0 warnings) with ESP-IDF v5.4.4. Not yet flashed: pairing with
-Pokemon GO, the `secrets_upload.py` flow over USB-Serial-JTAG, and the powerbank ping
-need a test on the board.
+Builds clean (0 warnings) with ESP-IDF v5.4.4. Confirmed on the board: boot, serial
+menu, `secrets_upload.py` over USB-Serial-JTAG, and loading `secrets.csv` from the SD card.

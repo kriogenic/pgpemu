@@ -1,5 +1,5 @@
-.vscode/settings.json
-.vscode/c_cpp_properties.json
+build/
+sdkconfig
 sdkconfig.old
-build
-cert-test
+managed_components/
+dependencies.lock

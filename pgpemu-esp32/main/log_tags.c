@@ -11,6 +11,7 @@ void log_levels_init()
     esp_log_level_set(BUTTON_TASK_TAG, ESP_LOG_DEBUG);
     esp_log_level_set(CERT_TAG, ESP_LOG_DEBUG);
     esp_log_level_set(CONFIG_SECRETS_TAG, ESP_LOG_DEBUG);
+    esp_log_level_set(SD_SECRETS_TAG, ESP_LOG_DEBUG);
     esp_log_level_set(CONFIG_STORAGE_TAG, ESP_LOG_DEBUG);
     esp_log_level_set(HANDSHAKE_TAG, ESP_LOG_DEBUG);
     esp_log_level_set(PGPEMU_TAG, ESP_LOG_DEBUG);
@@ -30,6 +31,7 @@ void log_levels_max()
     esp_log_level_set(BUTTON_TASK_TAG, ESP_LOG_VERBOSE);
     esp_log_level_set(CERT_TAG, ESP_LOG_VERBOSE);
     esp_log_level_set(CONFIG_SECRETS_TAG, ESP_LOG_VERBOSE);
+    esp_log_level_set(SD_SECRETS_TAG, ESP_LOG_VERBOSE);
     esp_log_level_set(CONFIG_STORAGE_TAG, ESP_LOG_VERBOSE);
     esp_log_level_set(HANDSHAKE_TAG, ESP_LOG_VERBOSE);
     esp_log_level_set(PGPEMU_TAG, ESP_LOG_VERBOSE);
@@ -49,6 +51,7 @@ void log_levels_min()
     esp_log_level_set(BUTTON_TASK_TAG, ESP_LOG_INFO);
     esp_log_level_set(CERT_TAG, ESP_LOG_INFO);
     esp_log_level_set(CONFIG_SECRETS_TAG, ESP_LOG_INFO);
+    esp_log_level_set(SD_SECRETS_TAG, ESP_LOG_INFO);
     esp_log_level_set(CONFIG_STORAGE_TAG, ESP_LOG_INFO);
     esp_log_level_set(HANDSHAKE_TAG, ESP_LOG_INFO);
     esp_log_level_set(PGPEMU_TAG, ESP_LOG_INFO);

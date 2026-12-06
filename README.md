@@ -1,6 +1,9 @@
-# Pokemon Go Plus Emulator for ESP32
+# Pokemon Go Plus Emulator for ESP32-S3
 
 Autocatcher for Pokemon Go.
+
+This `s3dev` branch runs on the Waveshare ESP32-S3-Touch-AMOLED-1.75 with ESP-IDF 5.4.4.
+See [pgpemu-esp32/PORTING.md](pgpemu-esp32/PORTING.md) for what changed from the original ESP32 version.
 
 **Note:** This repository doesn't contain the secret blobs needed to make a working emulator for a PGP!
 You need to dump these secrets yourself from your own original device (see [References](#references) for some pointers).
@@ -12,9 +15,9 @@ This fork adds some features:
 - connect up to 4 different devices simultaneously
 - parse LED patterns to detect Pokemon/Pokestops/bag full/box full/Pokeballs empty/etc. and press button only when needed
 - randomized delay for pressing the button and press duration
-- PGP secrets are stored in [ESP32 NVS](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/storage/nvs_flash.html) instead of being compiled in
+- PGP secrets are read from `secrets.csv` on a micro SD card (see [Secrets on the SD Card](#secrets-on-the-sd-card)), or stored in [ESP32 NVS](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/storage/nvs_flash.html) instead of being compiled in
 - settings menu using serial port
-- secrets upload using serial port (see [Upload Secrets](#upload-secrets))
+- secrets upload using serial port (see [Upload Secrets](#upload-secrets-alternative-to-the-sd-card))
 - setting: autocatch/autospin on/off
 - setting: periodically turn on WiFi to waste some power so your powerbank doesn't turn off (depends on your powerbank if this works)
 - setting: chose between PGP secrets if you have dumps from multiple PGPs
@@ -26,18 +29,38 @@ This fork adds some features:
 
 Tested with:
 
-- ESP32-WROOM-32 (AZDelivery)
+- Waveshare ESP32-S3-Touch-AMOLED-1.75 (this branch)
+- ESP32-WROOM-32 (AZDelivery, original version on `master`)
 
 ## Usage
 
 ### Build Firmware
 
-You need ESP-IDF. I'm using v4.4 (stable) installed using the VSCode extension.
-To install it use the [Get Started Guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/get-started/index.html).
+You need ESP-IDF v5.4.4.
+To install it use the [Get Started Guide](https://docs.espressif.com/projects/esp-idf/en/v5.4.4/esp32s3/get-started/index.html).
 
-Open the folder `pgpemu-esp32` in VSCode. Run "ESP-IDF Build, Flash and Monitor".
+```shell
+cd pgpemu-esp32
+idf.py set-target esp32s3
+idf.py build
+idf.py -p <port> flash monitor
+```
 
-### Upload Secrets
+### Secrets on the SD Card
+
+Put a file called `secrets.csv` in the root folder of a FAT32 micro SD card and insert it into the board.
+One device per line, as hex: `name,mac,key,blob` (6, 16 and 256 bytes).
+See `secrets/secrets.example.csv`, or convert an existing `secrets.yaml` with:
+
+```shell
+cd secrets
+poetry run ./secrets_to_csv.py secrets.yaml secrets.csv
+```
+
+The device chosen in the serial `X` menu picks the line (device 0 is the first line).
+If there is no card or no valid line, the secrets stored in NVS are used instead (see below).
+
+### Upload Secrets (alternative to the SD card)
 
 Go to `./secrets`, rename `secrets.example.yaml` to `secrets.yaml` and edit it with your dumped PGP secrets.
 

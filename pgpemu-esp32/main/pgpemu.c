@@ -1,22 +1,21 @@
 #include "esp_system.h"
 #include "esp_log.h"
 
-#include "button_input.h"
 #include "config_secrets.h"
 #include "config_storage.h"
-#include "led_output.h"
 #include "log_tags.h"
 #include "pgp_autobutton.h"
 #include "pgp_bluetooth.h"
 #include "pgp_gap.h"
 #include "pgp_gatts.h"
 #include "powerbank.h"
+#include "sd_secrets.h"
 #include "secrets.h"
 #include "settings.h"
 #include "stats.h"
 #include "uart.h"
 
-void app_main()
+void app_main(void)
 {
     // uart menu. put it first because it purges all logs
     init_uart();
@@ -53,39 +52,26 @@ void app_main()
         log_levels_min();
     }
 
-    // rgb led
-    if (settings.use_led)
-    {
-        init_led_output();
-        // show red
-        show_rgb_event(true, false, false, 0);
-    }
-    else
-    {
-        ESP_LOGI(PGPEMU_TAG, "output led disabled");
-    }
-
-    // push button
-    if (settings.use_button)
-    {
-        init_button_input();
-    }
-    else
-    {
-        ESP_LOGI(PGPEMU_TAG, "input button disabled");
-    }
-
     // make sure we're not turned off
     init_powerbank();
 
-    // read secrets from nvs (settings are safe to use because mutex is still locked)
-    read_secrets_id(settings.chosen_device, PGP_CLONE_NAME, PGP_MAC, PGP_DEVICE_KEY, PGP_BLOB);
+    // read secrets (settings are safe to use because mutex is still locked).
+    // secrets.csv on the micro SD card wins; NVS (secrets_upload.py) is the fallback.
+    if (read_sd_secrets(settings.chosen_device, PGP_CLONE_NAME, PGP_MAC, PGP_DEVICE_KEY, PGP_BLOB))
+    {
+        ESP_LOGI(PGPEMU_TAG, "using secrets from SD card, device %d", settings.chosen_device);
+    }
+    else
+    {
+        ESP_LOGI(PGPEMU_TAG, "no usable secrets.csv on SD card, trying NVS slot %d", settings.chosen_device);
+        read_secrets_id(settings.chosen_device, PGP_CLONE_NAME, PGP_MAC, PGP_DEVICE_KEY, PGP_BLOB);
+    }
 
     if (!PGP_VALID())
     {
         // release mutex
         settings_ready();
-        ESP_LOGE(PGPEMU_TAG, "NO PGP SECRETS AVAILABLE IN SLOT %d! Set them using secrets_upload.py or chose another using the 'X' menu!", settings.chosen_device);
+        ESP_LOGE(PGPEMU_TAG, "NO PGP SECRETS FOR DEVICE %d! Put secrets.csv on the SD card (row %d) or choose another device using the 'X' menu!", settings.chosen_device, settings.chosen_device + 1);
         return;
     }
 
@@ -116,8 +102,4 @@ void app_main()
     // make settings available
     settings_ready();
 
-    // show green for 1 s
-    show_rgb_event(false, true, false, 1000);
-    // show blue until someone connects
-    show_rgb_event(false, false, true, 0);
 }

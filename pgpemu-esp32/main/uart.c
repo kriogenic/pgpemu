@@ -1,6 +1,13 @@
+#include <inttypes.h>
 #include <string.h>
 
 #include "driver/uart.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "sdkconfig.h"
+#include "esp_system.h"
 #include "esp_log.h"
 #include "mbedtls/base64.h"
 
@@ -16,10 +23,65 @@
 #include "settings.h"
 #include "stats.h"
 
-static const uart_port_t EX_UART_NUM = UART_NUM_0;
 static const int BUF_SIZE = 1024;
-static const int RD_BUF_SIZE = BUF_SIZE;
-static QueueHandle_t uart0_queue;
+
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+// the Waveshare board's USB-C port is wired to the ESP32-S3's native USB-Serial-JTAG
+static bool console_init()
+{
+    usb_serial_jtag_driver_config_t cfg = {
+        .rx_buffer_size = BUF_SIZE,
+        .tx_buffer_size = BUF_SIZE,
+    };
+    esp_err_t err = usb_serial_jtag_driver_install(&cfg);
+    if (err != ESP_OK)
+    {
+        return false;
+    }
+    // route stdout/ESP_LOG through the driver so log output and our writes don't fight
+    usb_serial_jtag_vfs_use_driver();
+    return true;
+}
+
+static int console_read_bytes(uint8_t *buf, size_t len, TickType_t ticks)
+{
+    return usb_serial_jtag_read_bytes(buf, len, ticks);
+}
+
+static void console_write_bytes(const char *buf, size_t len)
+{
+    // short timeout so we never hang when no USB host is attached
+    usb_serial_jtag_write_bytes(buf, len, pdMS_TO_TICKS(100));
+}
+#else
+static const uart_port_t EX_UART_NUM = CONFIG_ESP_CONSOLE_UART_NUM;
+
+static bool console_init()
+{
+    uart_config_t uart_config = {
+        .baud_rate = 115200,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .rx_flow_ctrl_thresh = 0,
+        .source_clk = UART_SCLK_DEFAULT,
+    };
+    uart_param_config(EX_UART_NUM, &uart_config);
+    uart_set_pin(EX_UART_NUM, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    return uart_driver_install(EX_UART_NUM, BUF_SIZE * 2, BUF_SIZE * 2, 0, NULL, 0) == ESP_OK;
+}
+
+static int console_read_bytes(uint8_t *buf, size_t len, TickType_t ticks)
+{
+    return console_read_bytes(buf, len, ticks);
+}
+
+static void console_write_bytes(const char *buf, size_t len)
+{
+    console_write_bytes(buf, len);
+}
+#endif
 
 // scratchpad for reading/writing to nvs
 static char tmp_clone_name[sizeof(PGP_CLONE_NAME)];
@@ -35,245 +97,150 @@ static void uart_restart_command();
 
 void init_uart()
 {
-    /* Configure parameters of an UART driver,
-     * communication pins and install the driver */
-    uart_config_t uart_config = {
-        .baud_rate = 115200,
-        .data_bits = UART_DATA_8_BITS,
-        .parity = UART_PARITY_DISABLE,
-        .stop_bits = UART_STOP_BITS_1,
-        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
-        .rx_flow_ctrl_thresh = 0,
-        .use_ref_tick = 0};
+    if (!console_init())
+    {
+        ESP_LOGE(UART_TAG, "console driver install failed, serial menu disabled");
+        return;
+    }
 
-    uart_param_config(EX_UART_NUM, &uart_config);
-
-    // Set UART pins (using UART0 default pins ie no changes.)
-    uart_set_pin(EX_UART_NUM, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-    // Install UART driver, and get the queue.
-    uart_driver_install(EX_UART_NUM, BUF_SIZE * 2, BUF_SIZE * 2, 20, &uart0_queue, 0);
-
-    // Create a task to handler UART event from ISR
-    xTaskCreate(uart_event_task, "uart_event_task", 4096, NULL, 12, NULL);
+    // task that reads single-key commands from the console
+    xTaskCreate(uart_event_task, "uart_event_task", 6144, NULL, 12, NULL);
 }
 
 static void uart_event_task(void *pvParameters)
 {
-    uart_event_t event;
-
-    uint8_t *dtmp = (uint8_t *)malloc(RD_BUF_SIZE);
+    uint8_t dtmp[1];
     for (;;)
     {
-        // Waiting for UART event.
-        if (xQueueReceive(uart0_queue, (void *)&event, portMAX_DELAY))
+        // wait for the next command byte
+        if (console_read_bytes(dtmp, 1, portMAX_DELAY) == 1)
         {
-            bzero(dtmp, RD_BUF_SIZE);
-            ESP_LOGD(UART_TAG, "uart[%d] event:", EX_UART_NUM);
-
-            switch (event.type)
+            if (dtmp[0] == 't')
             {
-            // Event of UART receving data
-            /*We'd better handler data event fast, there would be much more data events than
-            other types of events. If we take too much time on data event, the queue might
-            be full.*/
-            case UART_DATA:
-                ESP_LOGD(UART_TAG, "[UART DATA]: %d bytes", event.size);
-                uart_read_bytes(EX_UART_NUM, dtmp, event.size, portMAX_DELAY);
-
-                if (dtmp[0] == 't')
-                {
-                    // show connection status
-                    dump_client_connection_times();
-                }
-                else if (dtmp[0] == 'C')
-                {
-                    // show full client details
-                    dump_client_states();
-                }
-                else if (dtmp[0] == 's')
-                {
-                    // toggle autospin
-                    if (!toggle_setting(&settings.autospin))
-                    {
-                        ESP_LOGE(UART_TAG, "failed!");
-                    }
-                    ESP_LOGI(UART_TAG, "autospin %s", get_setting(&settings.autospin) ? "on" : "off");
-                }
-                else if (dtmp[0] == 'c')
-                {
-                    // toggle autocatch
-                    if (!toggle_setting(&settings.autocatch))
-                    {
-                        ESP_LOGE(UART_TAG, "failed!");
-                    }
-                    ESP_LOGI(UART_TAG, "autocatch %s", get_setting(&settings.autocatch) ? "on" : "off");
-                }
-                else if (dtmp[0] == 'p')
-                {
-                    // toggle ping
-                    if (!toggle_setting(&settings.powerbank_ping))
-                    {
-                        ESP_LOGE(UART_TAG, "failed!");
-                    }
-                    ESP_LOGI(UART_TAG, "powerbank ping %s", get_setting(&settings.powerbank_ping) ? "on" : "off");
-                }
-                else if (dtmp[0] == 'i')
-                {
-                    // toggle show led interactions
-                    if (!toggle_setting(&settings.led_interactions))
-                    {
-                        ESP_LOGE(UART_TAG, "failed!");
-                    }
-                    ESP_LOGI(UART_TAG, "show led interactions %s", get_setting(&settings.led_interactions) ? "on" : "off");
-                }
-                else if (dtmp[0] == 'B')
-                {
-                    // toggle input button
-                    if (!toggle_setting(&settings.use_button))
-                    {
-                        ESP_LOGE(UART_TAG, "failed!");
-                    }
-                    ESP_LOGI(UART_TAG, "input button %s", get_setting(&settings.use_button) ? "available" : "not available");
-                }
-                else if (dtmp[0] == 'O')
-                {
-                    // toggle output led
-                    if (!toggle_setting(&settings.use_led))
-                    {
-                        ESP_LOGE(UART_TAG, "failed!");
-                    }
-                    ESP_LOGI(UART_TAG, "output led %s", get_setting(&settings.use_led) ? "available" : "not available");
-                }
-                else if (dtmp[0] == 'l')
-                {
-                    // toggle verbose logging
-                    if (!toggle_setting(&settings.verbose))
-                    {
-                        ESP_LOGE(UART_TAG, "failed!");
-                    }
-                    bool new_state = get_setting(&settings.verbose);
-                    if (new_state)
-                    {
-                        log_levels_max();
-                    }
-                    else
-                    {
-                        log_levels_min();
-                    }
-                    ESP_LOGI(UART_TAG, "verbose %s", new_state ? "on" : "off");
-                }
-                else if (dtmp[0] == 'A')
-                {
-                    ESP_LOGI(UART_TAG, "starting advertising");
-                    pgp_advertise();
-                }
-                else if (dtmp[0] == 'a')
-                {
-                    ESP_LOGI(UART_TAG, "stopping advertising");
-                    pgp_advertise_stop();
-                }
-                else if (dtmp[0] == 'S')
-                {
-                    ESP_LOGI(UART_TAG, "saving configuration to nvs");
-                    bool ok = write_config_storage();
-                    if (ok)
-                    {
-                        ESP_LOGI(UART_TAG, "success!");
-                    }
-                }
-                else if (dtmp[0] == 'r')
-                {
-                    ESP_LOGI(UART_TAG, "runtime: %d min", stats_get_runtime());
-                }
-                else if (dtmp[0] == 'R')
-                {
-                    // restart esp32
-                    uart_restart_command();
-                }
-                else if (dtmp[0] == 'T')
-                {
-                    // show task list
-                    char buf[1024]; // "min. 40 bytes per task"
-                    vTaskList(buf);
-
-                    ESP_LOGI(UART_TAG, "Task List:\nTask Name\tStatus\tPrio\tHWM\tTask\tAffinity\n%s", buf);
-                    ESP_LOGI(UART_TAG, "Heap free: %d bytes", esp_get_free_heap_size());
-                }
-                else if (dtmp[0] == 'X')
-                {
-                    // enter secrets mode
-                    uart_secrets_handler();
-                }
-                else if (dtmp[0] == 'm')
-                {
-                    uart_target_connections_handler();
-                }
-                else if (dtmp[0] == 'h' || dtmp[0] == '?')
-                {
-                    ESP_LOGI(UART_TAG, "Device: %s", PGP_CLONE_NAME);
-                    ESP_LOGI(UART_TAG, "User Settings (lost on restart unless saved):");
-                    ESP_LOGI(UART_TAG, "- s - toggle PGP autospin");
-                    ESP_LOGI(UART_TAG, "- c - toggle PGP autocatch");
-                    ESP_LOGI(UART_TAG, "- p - toggle powerbank ping");
-                    ESP_LOGI(UART_TAG, "- i - toggle showing autospin/catch actions on LED");
-                    ESP_LOGI(UART_TAG, "- l - toggle verbose logging");
-                    ESP_LOGI(UART_TAG, "- m... - set maximum client connections (eg. 3 clients max. with 'm3', up to %d)", CONFIG_BT_ACL_CONNECTIONS);
-                    ESP_LOGI(UART_TAG, "- S - save user settings permanently");
-                    ESP_LOGI(UART_TAG, "Hardware Settings (only read at boot time, use 'S' to save):");
-                    ESP_LOGI(UART_TAG, "- B - toggle input button available");
-                    ESP_LOGI(UART_TAG, "- O - toggle output RGB LED available");
-                    ESP_LOGI(UART_TAG, "Commands:");
-                    ESP_LOGI(UART_TAG, "- h,? - help");
-                    ESP_LOGI(UART_TAG, "- X... - edit secrets mode (select eg. slot 2 with 'X2!')");
-                    ESP_LOGI(UART_TAG, "- A - start BT advertising");
-                    ESP_LOGI(UART_TAG, "- a - stop BT advertising");
-                    ESP_LOGI(UART_TAG, "- t - show BT connection times");
-                    ESP_LOGI(UART_TAG, "- C - show BT client states");
-                    ESP_LOGI(UART_TAG, "- r - show runtime counter");
-                    ESP_LOGI(UART_TAG, "- T - show FreeRTOS task list");
-                    ESP_LOGI(UART_TAG, "- R - restart");
-                }
-
-                break;
-            // Event of HW FIFO overflow detected
-            case UART_FIFO_OVF:
-                ESP_LOGW(UART_TAG, "hw fifo overflow");
-                // If fifo overflow happened, you should consider adding flow control for your application.
-                // The ISR has already reset the rx FIFO,
-                // As an example, we directly flush the rx buffer here in order to read more data.
-                uart_flush_input(EX_UART_NUM);
-                xQueueReset(uart0_queue);
-                break;
-            // Event of UART ring buffer full
-            case UART_BUFFER_FULL:
-                ESP_LOGW(UART_TAG, "ring buffer full");
-                // If buffer full happened, you should consider encreasing your buffer size
-                // As an example, we directly flush the rx buffer here in order to read more data.
-                uart_flush_input(EX_UART_NUM);
-                xQueueReset(uart0_queue);
-                break;
-            // Event of UART RX break detected
-            case UART_BREAK:
-                ESP_LOGI(UART_TAG, "uart rx break");
-                break;
-            // Event of UART parity check error
-            case UART_PARITY_ERR:
-                ESP_LOGI(UART_TAG, "uart parity error");
-                break;
-            // Event of UART frame error
-            case UART_FRAME_ERR:
-                ESP_LOGI(UART_TAG, "uart frame error");
-                break;
-            // Others
-            default:
-                ESP_LOGI(UART_TAG, "uart event type: %d", event.type);
-                break;
+                // show connection status
+                dump_client_connection_times();
             }
+            else if (dtmp[0] == 'C')
+            {
+                // show full client details
+                dump_client_states();
+            }
+            else if (dtmp[0] == 's')
+            {
+                // toggle autospin
+                if (!toggle_setting(&settings.autospin))
+                {
+                    ESP_LOGE(UART_TAG, "failed!");
+                }
+                ESP_LOGI(UART_TAG, "autospin %s", get_setting(&settings.autospin) ? "on" : "off");
+            }
+            else if (dtmp[0] == 'c')
+            {
+                // toggle autocatch
+                if (!toggle_setting(&settings.autocatch))
+                {
+                    ESP_LOGE(UART_TAG, "failed!");
+                }
+                ESP_LOGI(UART_TAG, "autocatch %s", get_setting(&settings.autocatch) ? "on" : "off");
+            }
+            else if (dtmp[0] == 'p')
+            {
+                // toggle ping
+                if (!toggle_setting(&settings.powerbank_ping))
+                {
+                    ESP_LOGE(UART_TAG, "failed!");
+                }
+                ESP_LOGI(UART_TAG, "powerbank ping %s", get_setting(&settings.powerbank_ping) ? "on" : "off");
+            }
+            else if (dtmp[0] == 'l')
+            {
+                // toggle verbose logging
+                if (!toggle_setting(&settings.verbose))
+                {
+                    ESP_LOGE(UART_TAG, "failed!");
+                }
+                bool new_state = get_setting(&settings.verbose);
+                if (new_state)
+                {
+                    log_levels_max();
+                }
+                else
+                {
+                    log_levels_min();
+                }
+                ESP_LOGI(UART_TAG, "verbose %s", new_state ? "on" : "off");
+            }
+            else if (dtmp[0] == 'A')
+            {
+                ESP_LOGI(UART_TAG, "starting advertising");
+                pgp_advertise();
+            }
+            else if (dtmp[0] == 'a')
+            {
+                ESP_LOGI(UART_TAG, "stopping advertising");
+                pgp_advertise_stop();
+            }
+            else if (dtmp[0] == 'S')
+            {
+                ESP_LOGI(UART_TAG, "saving configuration to nvs");
+                bool ok = write_config_storage();
+                if (ok)
+                {
+                    ESP_LOGI(UART_TAG, "success!");
+                }
+            }
+            else if (dtmp[0] == 'r')
+            {
+                ESP_LOGI(UART_TAG, "runtime: %" PRIu32 " min", stats_get_runtime());
+            }
+            else if (dtmp[0] == 'R')
+            {
+                // restart esp32
+                uart_restart_command();
+            }
+            else if (dtmp[0] == 'T')
+            {
+                // show task list
+                char buf[1024]; // "min. 40 bytes per task"
+                vTaskList(buf);
+
+                ESP_LOGI(UART_TAG, "Task List:\nTask Name\tStatus\tPrio\tHWM\tTask\tAffinity\n%s", buf);
+                ESP_LOGI(UART_TAG, "Heap free: %" PRIu32 " bytes", esp_get_free_heap_size());
+            }
+            else if (dtmp[0] == 'X')
+            {
+                // enter secrets mode
+                uart_secrets_handler();
+            }
+            else if (dtmp[0] == 'm')
+            {
+                uart_target_connections_handler();
+            }
+            else if (dtmp[0] == 'h' || dtmp[0] == '?')
+            {
+                ESP_LOGI(UART_TAG, "Device: %s", PGP_CLONE_NAME);
+                ESP_LOGI(UART_TAG, "User Settings (lost on restart unless saved):");
+                ESP_LOGI(UART_TAG, "- s - toggle PGP autospin");
+                ESP_LOGI(UART_TAG, "- c - toggle PGP autocatch");
+                ESP_LOGI(UART_TAG, "- p - toggle powerbank ping");
+                ESP_LOGI(UART_TAG, "- l - toggle verbose logging");
+                ESP_LOGI(UART_TAG, "- m... - set maximum client connections (eg. 3 clients max. with 'm3', up to %d)", CONFIG_BT_ACL_CONNECTIONS);
+                ESP_LOGI(UART_TAG, "- S - save user settings permanently");
+                ESP_LOGI(UART_TAG, "Commands:");
+                ESP_LOGI(UART_TAG, "- h,? - help");
+                ESP_LOGI(UART_TAG, "- X... - edit secrets mode (select eg. slot 2 with 'X2!')");
+                ESP_LOGI(UART_TAG, "- A - start BT advertising");
+                ESP_LOGI(UART_TAG, "- a - stop BT advertising");
+                ESP_LOGI(UART_TAG, "- t - show BT connection times");
+                ESP_LOGI(UART_TAG, "- C - show BT client states");
+                ESP_LOGI(UART_TAG, "- r - show runtime counter");
+                ESP_LOGI(UART_TAG, "- T - show FreeRTOS task list");
+                ESP_LOGI(UART_TAG, "- R - restart");
+            }
+
         }
     }
 
-    free(dtmp);
-    dtmp = NULL;
     vTaskDelete(NULL);
 }
 
@@ -285,7 +252,7 @@ static void uart_secrets_handler()
     int pos = 0;
 
     // our signal that we're ready
-    uart_write_bytes(EX_UART_NUM, "\n!\n", 3);
+    console_write_bytes("\n!\n", 3);
     fflush(stdout);
 
     // secrets slot id
@@ -299,7 +266,7 @@ static void uart_secrets_handler()
     while (running)
     {
         // read one byte at a time to the current buffer position
-        int size = uart_read_bytes(EX_UART_NUM, buf + pos, 1, 10000 / portTICK_PERIOD_MS);
+        int size = console_read_bytes(buf + pos, 1, 10000 / portTICK_PERIOD_MS);
         if (size != 1)
         {
             // timeout, leave secrets mode
@@ -371,7 +338,7 @@ static void uart_secrets_handler()
             {
                 // get CRC of scratch buffer
                 uint32_t crc = get_secrets_crc32(tmp_mac, tmp_device_key, tmp_blob);
-                ESP_LOGI(UART_TAG, "slot=tmp crc=%08x", crc);
+                ESP_LOGI(UART_TAG, "slot=tmp crc=%08" PRIx32, crc);
                 break;
             }
 
@@ -382,7 +349,7 @@ static void uart_secrets_handler()
                     if (read_secrets_id(chosen_slot, tmp_clone_name, tmp_mac, tmp_device_key, tmp_blob))
                     {
                         uint32_t crc = get_secrets_crc32(tmp_mac, tmp_device_key, tmp_blob);
-                        ESP_LOGI(UART_TAG, "slot=%d crc=%08x", chosen_slot, crc);
+                        ESP_LOGI(UART_TAG, "slot=%d crc=%08" PRIx32, chosen_slot, crc);
                     }
                     else
                     {
@@ -511,7 +478,7 @@ static void uart_secrets_handler()
     }
 
     // our signal that we're done
-    uart_write_bytes(EX_UART_NUM, "\nX\n", 3);
+    console_write_bytes("\nX\n", 3);
     fflush(stdout);
 }
 
@@ -574,7 +541,7 @@ static void uart_restart_command()
 static void uart_target_connections_handler()
 {
     uint8_t buf;
-    int size = uart_read_bytes(EX_UART_NUM, &buf, 1, 10000 / portTICK_PERIOD_MS);
+    int size = console_read_bytes(&buf, 1, 10000 / portTICK_PERIOD_MS);
     if (size != 1)
     {
         // timeout
